@@ -15,6 +15,9 @@
 # to /etc/permban4-auto.list so hand-picked and machine-added addresses stay
 # distinguishable, and removing an automatic entry is a single delete.
 #
+# Entries in the ignore file may be bare addresses or CIDR blocks: a home
+# connection whose address changes on every redial is covered by one line.
+#
 # Every refusal path exits 0: this runs after the ban action, and a non-zero
 # exit would only add noise to fail2ban's log without changing the outcome.
 set -eu
@@ -54,6 +57,33 @@ listed_in() {
     ' "$1"
 }
 
+# True when $IP falls inside any entry of the ignore file. Entries may be bare
+# addresses or CIDR blocks, so a home connection whose address changes within
+# its ISP's subnet can be covered by one line. Falls back to exact matching
+# when python3 is unavailable, which is why bare entries always work.
+ignored() {
+    [ -f "$1" ] || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$IP" "$1" <<'PY'
+import ipaddress, sys
+addr = ipaddress.ip_address(sys.argv[1])
+with open(sys.argv[2], encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        try:
+            if addr in ipaddress.ip_network(line, strict=False):
+                sys.exit(0)
+        except ValueError:
+            continue
+sys.exit(1)
+PY
+        return $?
+    fi
+    listed_in "$1"
+}
+
 # Number of bans this address has on record, across all jails.
 # Overrides PERMBAN_COUNT_CMD for testing. Prints -1 when the history is
 # unavailable, so callers can fall back instead of guessing "zero bans".
@@ -88,7 +118,7 @@ case "$IP" in
         exit 0
         ;;
 esac
-if listed_in "$IGNORE_FILE"; then
+if ignored "$IGNORE_FILE"; then
     log "refusing to permaban $IP: listed in $IGNORE_FILE"
     exit 0
 fi

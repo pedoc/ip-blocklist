@@ -1,6 +1,6 @@
 {
-  "generated": "2026-12-03T16:45:00+08:00",
-  "count": 36,
+  "generated": "2026-12-03T17:00:00+08:00",
+  "count": 37,
   "entries": [
     {
       "ip": "1.180.141.166",
@@ -182,6 +182,13 @@
       "first_seen": "2026-11-20T05:46:06+08:00",
       "last_seen": "2026-11-20T18:19:21+08:00",
       "hits": 12,
+      "category": "rdp-connection-flood"
+    },
+    {
+      "ip": "123.160.221.139",
+      "first_seen": "2026-11-23T15:36:00+08:00",
+      "last_seen": "2026-11-23T15:36:00+08:00",
+      "hits": 1,
       "category": "rdp-connection-flood"
     },
     {

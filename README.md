@@ -158,7 +158,9 @@ Safety rails, all covered by the script's own checks:
 
 - Non-routable ranges (RFC 1918, loopback, link-local) are never permabanned.
 - `/etc/permban4-auto.ignore` is checked first, so the address you use to get
-  back in can be excluded even if it somehow trips a ban.
+  back in can be excluded even if it somehow trips a ban. Entries may be CIDR
+  blocks: a home connection on a dial-up address covers a whole `/24` in one
+  line, which a bare address cannot.
 - Addresses already on either list are skipped, and a lock keeps two jails from
   racing on the same address.
 - The action sets `norestored = true`: fail2ban re-runs ban actions for bans it

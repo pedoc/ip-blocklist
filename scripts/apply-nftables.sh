@@ -28,8 +28,11 @@ curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 \
 awk '
     /^[[:space:]]*(#|$)/ { next }
     {
-        n = split($0, o, ".")
-        if (n != 4) next
+        n = split($0, parts, "/")
+        if (n > 2) next
+        if (n == 2 && (parts[2] !~ /^[0-9]+$/ || parts[2] > 32)) next
+        m = split(parts[1], o, ".")
+        if (m != 4) next
         for (i = 1; i <= 4; i++) if (o[i] !~ /^[0-9]+$/ || o[i] > 255) next
         print $0
     }
@@ -39,8 +42,16 @@ entries=$(wc -l < "$tmp.clean" | tr -d ' ')
 [ "$entries" -gt 0 ] || die "no valid entries in download; ruleset untouched"
 
 nft list table inet "$TABLE" >/dev/null 2>&1 || nft add table inet "$TABLE"
+# A set holding CIDR blocks must carry the interval flag. A set created by an
+# older version of this script lacks it and cannot take a prefix, so recreate.
+if nft list set inet "$TABLE" "$SET" >/dev/null 2>&1; then
+    if ! nft list set inet "$TABLE" "$SET" | grep -q 'flags interval'; then
+        log "recreating set $SET with flags interval"
+        nft delete set inet "$TABLE" "$SET"
+    fi
+fi
 nft list set inet "$TABLE" "$SET" >/dev/null 2>&1 || \
-    nft add set inet "$TABLE" "$SET" '{ type ipv4_addr; }'
+    nft add set inet "$TABLE" "$SET" '{ type ipv4_addr; flags interval; }'
 
 # Rebuild the chain from scratch; this is what makes repeated runs idempotent.
 nft list chain inet "$TABLE" input >/dev/null 2>&1 || \

@@ -3,8 +3,12 @@
 # Idempotent; safe to run at boot, on demand, and from fail2ban actions.
 #
 # Reads two files: the curated list maintained by hand, and the auto list
-# appended by permban-on-repeat. Entries are validated and deduplicated before
-# the set is touched, so one malformed line cannot wipe a working blocklist.
+# appended by permban-on-repeat. Entries may be bare addresses or CIDR blocks
+# (a provider whose whole allocation keeps attacking is worth one line, not
+# ten). Entries are validated and deduplicated before the set is touched, so
+# one malformed line cannot wipe a working blocklist.
+#
+# The set is hash:net so it can hold both; a bare address is just a /32.
 set -eu
 
 SET=permban4
@@ -13,14 +17,20 @@ LISTS="/etc/permban4.list /etc/permban4-auto.list"
 tmp=$(mktemp) || exit 1
 trap 'rm -f "$tmp"' EXIT INT TERM
 
-# Emit only valid bare IPv4 addresses; comments and whitespace are stripped.
+# Emit valid bare IPv4 addresses and IPv4 CIDR blocks; comments and whitespace
+# are stripped. A malformed line is dropped, never guessed at.
 extract() {
     awk '
         {
             sub(/#.*/, ""); gsub(/[ \t\r]/, "")
             if ($0 == "") next
-            n = split($0, o, ".")
-            if (n != 4) next
+            n = split($0, parts, "/")
+            if (n > 2) next
+            if (n == 2) {
+                if (parts[2] !~ /^[0-9]+$/ || parts[2] > 32) next
+            }
+            m = split(parts[1], o, ".")
+            if (m != 4) next
             for (i = 1; i <= 4; i++) if (o[i] !~ /^[0-9]+$/ || o[i] > 255) next
             print $0
         }
@@ -38,12 +48,28 @@ if [ "$count" -eq 0 ]; then
     exit 1
 fi
 
-ipset create "$SET" hash:ip family inet -exist
+# hash:ip cannot hold a CIDR, so a set left over from before netblocks were
+# supported has to be recreated. Destroying it also drops the INPUT rule that
+# references it, which is why the rule is re-checked below.
+if ipset list -n "$SET" >/dev/null 2>&1; then
+    settype=$(ipset list "$SET" -t 2>/dev/null | sed -n 's/^Type: //p')
+    if [ "$settype" != "hash:net" ]; then
+        echo "permban4-sync: recreating $SET as hash:net (was $settype)" >&2
+        # The kernel refuses to destroy a set a rule still references, so the
+        # rule goes first. It is re-added below as soon as the set exists.
+        while iptables -C INPUT -m set --match-set "$SET" src -j DROP 2>/dev/null; do
+            iptables -D INPUT -m set --match-set "$SET" src -j DROP
+        done
+        ipset destroy "$SET"
+    fi
+fi
+
+ipset create "$SET" hash:net family inet maxelem 200000 -exist
 ipset flush "$SET"
 
-sort -u "$tmp" | while read -r ip; do
-    [ -n "$ip" ] || continue
-    ipset add "$SET" "$ip" -exist
+sort -u "$tmp" | while read -r entry; do
+    [ -n "$entry" ] || continue
+    ipset add "$SET" "$entry" -exist
 done
 
 if ! iptables -C INPUT -m set --match-set "$SET" src -j DROP 2>/dev/null; then

@@ -26,7 +26,16 @@ def err(msg: str) -> None:
 
 
 def version_key(ip: str) -> tuple[int, int, int, int]:
-    return tuple(int(p) for p in ip.split("."))  # type: ignore[return-value]
+    parts = ip.split(".")
+    return tuple(int(p) for p in parts)  # type: ignore[return-value]
+
+
+def sort_key(entry: str) -> tuple[int, int]:
+    """Sort by network address, then by prefix (a bare address is a /32)."""
+    if "/" in entry:
+        net = ipaddress.ip_network(entry, strict=False)
+        return (int(net.network_address), net.prefixlen)
+    return (int(ipaddress.ip_address(entry)), 32)
 
 
 def check_txt() -> list[str]:
@@ -40,34 +49,47 @@ def check_txt() -> list[str]:
     if b"\r" in raw:
         err("blocklist.txt must use LF line endings, not CRLF")
 
+    lines = raw.decode("utf-8").splitlines()
     ips: list[str] = []
-    for lineno, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+    for lineno, line in enumerate(lines, 1):
         if line.strip() != line:
             err(f"blocklist.txt:{lineno}: leading/trailing whitespace")
             continue
         if line == "" or line.startswith("#"):
             err(f"blocklist.txt:{lineno}: blank lines and comments are not allowed")
             continue
+        # An entry is either a single address or a CIDR block. Blocks are used
+        # for provider allocations that produced several attackers.
         try:
-            addr = ipaddress.ip_address(line)
-        except ValueError:
-            err(f"blocklist.txt:{lineno}: not an IP address: {line!r}")
+            if "/" in line:
+                net = ipaddress.ip_network(line, strict=True)
+                if net.version != 4:
+                    err(f"blocklist.txt:{lineno}: IPv6 is not supported yet: {line}")
+                    continue
+                if net.prefixlen < 24:
+                    err(f"blocklist.txt:{lineno}: {line} is broader than /24; "
+                        "publish the individual addresses or narrow the block")
+                addr = net.network_address
+            else:
+                addr = ipaddress.ip_address(line)
+        except ValueError as exc:
+            err(f"blocklist.txt:{lineno}: not an IP address or CIDR block: {line!r} ({exc})")
             continue
         if addr.version != 4:
             err(f"blocklist.txt:{lineno}: IPv6 is not supported yet: {line}")
             continue
-        for attr in ("is_private", "is_loopback", "is_link_local",
-                     "is_multicast", "is_reserved", "is_unspecified"):
+        for attr in ("is_private", "is_loopback", "is_link_local", "is_multicast",
+                     "is_reserved", "is_unspecified"):
             if getattr(addr, attr):
                 err(f"blocklist.txt:{lineno}: {line} is a {attr[3:]} address "
                     "and must never be published")
         ips.append(line)
 
     dupes = {ip for ip in ips if ips.count(ip) > 1}
-    for ip in sorted(dupes, key=version_key):
+    for ip in sorted(dupes, key=sort_key):
         err(f"blocklist.txt: duplicate entry {ip}")
 
-    if ips != sorted(ips, key=version_key):
+    if ips != sorted(ips, key=sort_key):
         err("blocklist.txt must be sorted numerically (octet order)")
 
     return ips
@@ -107,10 +129,11 @@ def check_json(txt_ips: list[str]) -> None:
         else:
             json_ips.append(ip)
         for field in ("first_seen", "last_seen"):
+            value = entry.get(field)
             try:
-                datetime.fromisoformat(str(entry.get(field)))
+                datetime.fromisoformat(str(value))
             except ValueError:
-                err(f"{where}: {field} is not ISO 8601: {entry.get(field)!r}")
+                err(f"{where}: {field} is not ISO 8601: {value!r}")
         if not isinstance(entry.get("hits"), int) or entry["hits"] < 1:
             err(f"{where}: hits must be a positive integer")
         if entry.get("category") not in CATEGORIES:

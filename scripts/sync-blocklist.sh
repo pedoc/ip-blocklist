@@ -48,13 +48,29 @@ valid_ipv4() {
     done
 }
 
+# Accept either a bare address or an IPv4 CIDR block; the published list may
+# contain both.
+valid_entry() {
+    case "$1" in
+        */*)
+            prefix=${1#*/}
+            case "$prefix" in ''|*[!0-9]*) return 1 ;; esac
+            [ "$prefix" -le 32 ] || return 1
+            valid_ipv4 "${1%/*}"
+            ;;
+        *)
+            valid_ipv4 "$1"
+            ;;
+    esac
+}
+
 total=0
 valid=0
 while IFS= read -r line || [ -n "$line" ]; do
     line=$(printf '%s' "$line" | tr -d '\r' | sed -e 's/#.*//' -e 's/[[:space:]]//g')
     [ -n "$line" ] || continue
     total=$((total + 1))
-    if valid_ipv4 "$line"; then
+    if valid_entry "$line"; then
         valid=$((valid + 1))
     else
         log "skipping invalid entry: $line" >&2
@@ -64,7 +80,21 @@ done < "$tmp"
 [ "$valid" -gt 0 ] || die "no valid IPv4 entries in download ($total candidates); refusing to apply"
 [ "$valid" -eq "$total" ] || die "download contains $((total - valid)) invalid entries; refusing to apply a partially trusted list"
 
-ipset create "$SET" hash:ip family inet -exist || die "cannot create ipset $SET"
+# hash:net holds addresses and CIDR blocks alike; a bare address is a /32.
+# A set created by an older version of this script is hash:ip and cannot hold
+# a block, so it is recreated. The kernel refuses to destroy a referenced set,
+# hence the rule is removed first and re-added at the end.
+if ipset list -n "$SET" >/dev/null 2>&1; then
+    settype=$(ipset list "$SET" -t 2>/dev/null | sed -n 's/^Type: //p')
+    if [ "$settype" != "hash:net" ]; then
+        log "recreating $SET as hash:net (was $settype)"
+        while iptables -C INPUT -m set --match-set "$SET" src -j DROP 2>/dev/null; do
+            iptables -D INPUT -m set --match-set "$SET" src -j DROP
+        done
+        ipset destroy "$SET"
+    fi
+fi
+ipset create "$SET" hash:net family inet maxelem 200000 -exist || die "cannot create ipset $SET"
 ipset flush "$SET"
 
 # shellcheck disable=SC2034  # read inside the loop below

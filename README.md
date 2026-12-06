@@ -12,7 +12,7 @@ is no risk of inheriting someone else's stale or over-broad ranges.
 
 | File | What it is |
 |---|---|
-| [`blocklist.txt`](blocklist.txt) | Canonical list. One bare IPv4 per line, sorted, no comments. |
+| [`blocklist.txt`](blocklist.txt) | Canonical list. One IPv4 address or CIDR block per line, sorted, no comments. |
 | [`blocklist.json`](blocklist.json) | Same addresses plus `first_seen`, `last_seen`, `hits`, `category`. |
 | [`scripts/sync-blocklist.sh`](scripts/sync-blocklist.sh) | Download the list and load it into an ipset. Idempotent. |
 | [`scripts/apply-nftables.sh`](scripts/apply-nftables.sh) | Same, for nftables: builds a dedicated table and drop rule. |
@@ -43,7 +43,7 @@ curl -fsSL https://cdn.jsdelivr.net/gh/pedoc/ip-blocklist@main/blocklist.txt
 
 | Field | Meaning |
 |---|---|
-| `ip` | IPv4 address. |
+| `ip` | IPv4 address, or a CIDR block such as `69.5.169.0/24`. |
 | `first_seen` | First observed ban, ISO 8601 with offset. |
 | `last_seen` | Most recent observed ban. Equal to `first_seen` for one-off scanners. |
 | `hits` | Number of separate bans observed; >1 means the source came back after its ban expired. |
@@ -214,6 +214,12 @@ with no comment syntax, so `grep -v '^#'` and friends are unnecessary.
 ## Scope and caveats
 
 - **IPv4 only.** No IPv6 yet.
+- **Netblocks.** A handful of entries are CIDR blocks, used only where every
+  address seen in a small provider-owned allocation attacked the host. Blocks
+  broader than /24 are refused by CI: at that size the range stops being
+  attributable to one tenant, and blocking it would hit unrelated users.
+  Shared cloud ranges (AWS, Linode) are never blocked by range for the same
+  reason, even when the attacker sits inside one.
 - **Volatile hosting.** Many entries live in cloud ranges (Vultr, Google Cloud,
   CDN/hosting ASNs). Addresses in those ranges are routinely reassigned, so an
   entry can later belong to an innocent tenant. Prefer per-IP entries over
